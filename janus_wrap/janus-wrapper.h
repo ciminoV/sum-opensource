@@ -91,7 +91,7 @@ public:
 
   /**
   * Method used to set the Janus coding for Class ID 11
-  * Application type 1 : 0 = 8-bit ASCII, 1 = 7-bit ASCII;
+  * Application type 1/2 : 0 = 8-bit ASCII, 1 = 7-bit ASCII;
   * SMS (App type 1) also supports 2 = AIS and 3 = UTF-8.
   *
   * @return bool true if set is successful.

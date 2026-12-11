@@ -16,8 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.   *
 
 #include <janus-wrapper.h>
-#include <string.h>
-#include <string>
+#include <cstring>
 #include <climits>
 #include <janus/dump.h>
 
@@ -67,8 +66,7 @@ unsigned long txFrameCount(janus_simple_tx_t tx, const janus_parameters_t params
             (unsigned)(JANUS_WAKE_UP_TONE_CHIP_COUNT *
                 (JANUS_ROUND(chip_dur / os->ts) + 1));
 
-        written_samples += tones + (unsigned)(JANUS_WUT_GAP * os->fs);
-            * JANUS_SILENCE_CHIP_COUNT);
+        written_samples += tones + (unsigned)(JANUS_WUT_GAP * os->fs) * JANUS_SILENCE_CHIP_COUNT;
     }
 
     // Final silence so the length is a multiple of stream_mul.
@@ -123,7 +121,7 @@ JanusWrapper::JanusWrapper()
   demod_data_available(0),
   mac_mode(0),
   class_id(16),
-  app_type(0)
+  app_type(0),
   chat_coding(0),
   fifo_arg("1"),
   tx_fifo_frames()
@@ -235,8 +233,8 @@ JanusWrapper::initPacket(janus_packet_t packet)
 bool
 JanusWrapper::setJanusClassID(unsigned int id)
 {
-	// Supported class id: 16; 11
-    if (id != 16 && id != 11)
+	// Supported class id: 16; 11; 2
+    if (id != 16 && id != 11 && id != 2)
         return false;
 
     class_id = static_cast<janus_uint8_t>(id);
@@ -246,9 +244,10 @@ JanusWrapper::setJanusClassID(unsigned int id)
 bool
 JanusWrapper::setJanusApplicationType(unsigned int type)
 {
-	// Supported plugins: 16_00; 16_01; 11_01; 11_02
-    if ((class_id == 16 && (type != 0 && type != 1)) || 
-		(class_id == 11 && (type != 1 && type != 2)))
+	// Supported plugins: 16_00; 16_01; 11_01; 11_02; 02_08
+    if (class_id == 16 && (type != 0 && type != 1) || 
+		(class_id == 11 && (type != 1 && type != 2)) ||
+		(class_id == 2 && type != 8))
         return false;
 
     app_type = static_cast<janus_uint8_t>(type);
@@ -258,7 +257,7 @@ JanusWrapper::setJanusApplicationType(unsigned int type)
 bool
 JanusWrapper::setChatCoding(unsigned coding)
 {
-    if (active || coding > 3 || (class_id == 11 && app_type == 2 && coding > 1))
+    if (coding > 3 || (class_id == 11 && app_type == 2 && coding > 1))
         return false;
     chat_coding = coding;
     return true;
@@ -344,11 +343,15 @@ JanusWrapper::modulate(std::shared_ptr<Chunk> chunk)
     }
 
     const bool chat = class_id == 11 && (app_type == 1 || app_type == 2);
-    if (!chat && !(class_id == 16 && app_type <= 1)) 
+	const bool ais = class_id == 2 && app_type == 8;
+    if (!chat && !ais && !(class_id == 16 && app_type <= 1)) 
 		return false;
 
     const size_t header_size = chunk->getHeaderSize();
     const size_t payload_size = chunk->getSize();
+
+    // 002-08 has no addressing: the chunk carries only the field list.
+    if (ais && header_size != 0) return false;
 
     if (payload_size > JANUS_MAX_PKT_CARGO_SIZE ||
         (!chat && header_size > JANUS_MAX_PKT_CARGO_SIZE - payload_size))
@@ -361,11 +364,34 @@ JanusWrapper::modulate(std::shared_ptr<Chunk> chunk)
     janus_packet_t packet = janus_packet_new(params->verbose);
     initPacket(packet);
 
-    const size_t prefix = chat ? 0 : header_size;
-    std::vector<janus_uint8_t> data(prefix + payload_size);
+    int cargo_error = JANUS_ERROR_NONE;
+
+    if (ais) {
+        // The payload is the text "Name=value,Name=value,...",
+		// from which the cargo is built.
+        janus_packet_set_version(packet, 4);
+        janus_packet_set_chip_duration(packet, janus_simple_tx_get_pset(simple_tx)->chip_dur);
+
+        const std::string text(reinterpret_cast<const char*>(chunk->data()), payload_size);
+        auto fields = janus_app_fields_new();
+
+        janus_app_fields_add_fields(fields, text.c_str());
+        janus_packet_set_application_data_fields(packet, fields);
+        janus_app_fields_free(fields);
+
+        cargo_error = janus_packet_encode_cargo(packet);
+        if (cargo_error == JANUS_ERROR_NONE)
+            cargo_error = janus_packet_set_tx_reservation_cargo(
+                packet, janus_packet_get_desired_cargo_size(packet));
+    }
+
+    const size_t prefix = (chat || ais) ? 0 : header_size;
+    std::vector<janus_uint8_t> data(ais ? 0 : prefix + payload_size);
+
     if (prefix)
         memcpy(data.data(), chunk->getHeader(), header_size);
-    memcpy(data.data() + prefix, chunk->data(), payload_size);
+    if (!ais)
+        memcpy(data.data() + prefix, chunk->data(), payload_size);
 
 	// Plugin 11_01 or 11_02
     if (chat) {
@@ -390,8 +416,9 @@ JanusWrapper::modulate(std::shared_ptr<Chunk> chunk)
     }
 
 	// Copy payload into packet cargo
-    int cargo_error = janus_packet_set_cargo(
-        packet, data.data(), static_cast<unsigned>(data.size()));
+    if (!ais)
+        cargo_error = janus_packet_set_cargo(
+            packet, data.data(), static_cast<unsigned>(data.size()));
 
 	// Plugin 16_01 or 11_01
     if (cargo_error == JANUS_ERROR_NONE && (chat || app_type == 1))
@@ -503,6 +530,28 @@ void JanusWrapper::deliverPacket(janus_packet_t packet)
             out->setSize(len);
         }
         janus_app_fields_free(fields);
+    } else if (cls == 2 && app == 8) {
+        // Hand the decoded fields to the upper layer as "Name=value,..."
+        if (mac_mode) return;
+
+        auto fields = janus_app_fields_new();
+        janus_packet_get_application_data_fields(packet, fields);
+        std::string text;
+
+        for (unsigned i = 0; i < fields->field_count; ++i) {
+            if (!text.empty()) text += ',';
+            text += fields->fields[i].name;
+            text += '=';
+            text += fields->fields[i].value;
+        }
+
+        janus_app_fields_free(fields);
+
+        if (!text.empty()) {
+            out = std::make_shared<Chunk>(static_cast<unsigned>(text.size()));
+            memcpy(out->data(), text.data(), text.size());
+            out->setSize(static_cast<unsigned>(text.size()));
+        }
     } else if (cls == 16 && app <= 1) {
         const auto* data = janus_packet_get_cargo(packet);
         unsigned len = janus_packet_get_cargo_size(packet);

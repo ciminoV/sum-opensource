@@ -136,7 +136,7 @@ void printHelp() {
   std::cout << "verbose (default: 0, range from 0 to 3)" << std::endl;
   std::cout << "class identifier (default: 16, either 16 or 11)" << std::endl;
   std::cout << "application type (default: 0)" << std::endl;
-  std::cout << "chat coding (default: 0), used only if class idientifier set to 11" << std::endl;
+  std::cout << "chat coding (default: 0, range from 0 to 3), used only if class idientifier set to 11 (if app_type 1 only 0 and 1 valid values)" << std::endl;
   std::cout << "----------------------------------------------------------------" << std::endl;  
   std::cout << "example:" << std::endl;
   std::cout << "./janus_executable 96000 11520 4160 0.3 0 1 0 1 0 0 16 0 0" << std::endl;
@@ -281,6 +281,7 @@ int main(int argc, char* argv[])
   /**
    * Configure JANUS
    */
+	// TODO: should check the return value
   janus.setJanusClassID(class_id);
   janus.setJanusApplicationType(app_type);
   janus.setChatCoding(chat_coding);
