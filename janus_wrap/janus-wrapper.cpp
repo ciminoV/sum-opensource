@@ -372,7 +372,11 @@ JanusWrapper::modulate(std::shared_ptr<Chunk> chunk)
         janus_packet_set_version(packet, 4);
         janus_packet_set_chip_duration(packet, janus_simple_tx_get_pset(simple_tx)->chip_dur);
 
-        const std::string text(reinterpret_cast<const char*>(chunk->data()), payload_size);
+		// Drop the line ending / blanks that a terminal or socket adds.
+        std::string text(reinterpret_cast<const char*>(chunk->data()), payload_size);
+        const char* blanks = " \t\r\n";
+        text.erase(text.find_last_not_of(blanks) + 1);
+        text.erase(0, text.find_first_not_of(blanks));
         auto fields = janus_app_fields_new();
 
         janus_app_fields_add_fields(fields, text.c_str());
