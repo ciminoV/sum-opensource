@@ -387,6 +387,9 @@ JanusWrapper::modulate(std::shared_ptr<Chunk> chunk)
         if (cargo_error == JANUS_ERROR_NONE)
             cargo_error = janus_packet_set_tx_reservation_cargo(
                 packet, janus_packet_get_desired_cargo_size(packet));
+		if (cargo_error != JANUS_ERROR_NONE)
+            fprintf(stderr, "002-08: message not sent, bad fields (error %d): \"%s\"\n",
+                    cargo_error, text.c_str());
     }
 
     const size_t prefix = (chat || ais) ? 0 : header_size;
