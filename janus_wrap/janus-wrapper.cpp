@@ -103,6 +103,40 @@ bool number(const char* s, unsigned max, unsigned& n)
 
     return true;
 }
+
+// "A = 1 , B=2 ,\n" -> "A=1,B=2"
+std::string
+normalizeFieldList(const std::string& in)
+{
+    const char* blanks = " \t\r\n";
+    auto trim = [blanks](std::string s) {
+        s.erase(s.find_last_not_of(blanks) + 1);
+        s.erase(0, s.find_first_not_of(blanks));
+        return s;
+    };
+    std::string out;
+    size_t start = 0;
+
+    while (start <= in.size()) {
+        size_t end = in.find(',', start);
+
+        if (end == std::string::npos) end = in.size();
+
+        std::string item = in.substr(start, end - start);
+        size_t eq = item.find('=');
+        item = eq == std::string::npos ? trim(item)
+                                       : trim(item.substr(0, eq)) + '=' + trim(item.substr(eq + 1));
+
+        if (!item.empty()) {
+            if (!out.empty()) out += ',';
+            out += item;
+        }
+
+        start = end + 1;
+    }
+
+    return out;
+}
 }
 
 JanusWrapper::JanusWrapper()
@@ -376,11 +410,10 @@ JanusWrapper::modulate(std::shared_ptr<Chunk> chunk)
         janus_packet_set_version(packet, 4);
         janus_packet_set_chip_duration(packet, janus_simple_tx_get_pset(simple_tx)->chip_dur);
 
-		// Drop the line ending / blanks that a terminal or socket adds.
-        std::string text(reinterpret_cast<const char*>(chunk->data()), payload_size);
-        const char* blanks = " \t\r\n";
-        text.erase(text.find_last_not_of(blanks) + 1);
-        text.erase(0, text.find_first_not_of(blanks));
+        // Drop the blanks around the names and values ("A=1, B=2\r\n"). 
+		// Blanks inside a name or a value ("Contact 1 Depth", "12-15 11:10") are kept.
+        std::string text = normalizeFieldList(std::string(
+            reinterpret_cast<const char*>(chunk->data()), payload_size));
         auto fields = janus_app_fields_new();
 
         janus_app_fields_add_fields(fields, text.c_str());
