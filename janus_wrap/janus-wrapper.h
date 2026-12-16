@@ -76,7 +76,7 @@ public:
   bool setRxBuffer(std::shared_ptr<ConcBuffer> buffer);
 
   /**
-  * Method used to set the Janus class identifier.
+  * Method used to set the Janus class identifier (0, 2, 11 or 16).
   *
   * @return bool true if set is successful.
   */

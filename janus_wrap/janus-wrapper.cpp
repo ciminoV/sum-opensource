@@ -233,8 +233,8 @@ JanusWrapper::initPacket(janus_packet_t packet)
 bool
 JanusWrapper::setJanusClassID(unsigned int id)
 {
-	// Supported class id: 16; 11; 2
-    if (id != 16 && id != 11 && id != 2)
+	// Supported class id: 16; 11; 2; 0
+    if (id != 16 && id != 11 && id != 2 && id != 0)
         return false;
 
     class_id = static_cast<janus_uint8_t>(id);
@@ -244,10 +244,11 @@ JanusWrapper::setJanusClassID(unsigned int id)
 bool
 JanusWrapper::setJanusApplicationType(unsigned int type)
 {
-	// Supported plugins: 16_00; 16_01; 11_01; 11_02; 02_08
+	// Supported plugins: 16_00; 16_01; 11_01; 11_02; 02_08; 00_01 to 00_05
     if (class_id == 16 && (type != 0 && type != 1) || 
 		(class_id == 11 && (type != 1 && type != 2)) ||
-		(class_id == 2 && type != 8))
+		(class_id == 2 && type != 8) ||
+		(class_id == 0 && (type < 1 || type > 5)))
         return false;
 
     app_type = static_cast<janus_uint8_t>(type);
@@ -343,15 +344,18 @@ JanusWrapper::modulate(std::shared_ptr<Chunk> chunk)
     }
 
     const bool chat = class_id == 11 && (app_type == 1 || app_type == 2);
-	const bool ais = class_id == 2 && app_type == 8;
-    if (!chat && !ais && !(class_id == 16 && app_type <= 1)) 
+    const bool field_list = (class_id == 2 && app_type == 8) ||
+                     (class_id == 0 && app_type >= 1 && app_type <= 5);
+
+    if (!chat && !field_list && !(class_id == 16 && app_type <= 1))
 		return false;
 
     const size_t header_size = chunk->getHeaderSize();
     const size_t payload_size = chunk->getSize();
 
-    // 002-08 has no addressing: the chunk carries only the field list.
-    if (ais && header_size != 0) return false;
+    // No MAC header: the chunk carries only the field list.
+    // Plugins take the addressing from the optional Station/Destination Identifier fields.
+    if (field_list && header_size != 0) return false;
 
     if (payload_size > JANUS_MAX_PKT_CARGO_SIZE ||
         (!chat && header_size > JANUS_MAX_PKT_CARGO_SIZE - payload_size))
@@ -366,7 +370,7 @@ JanusWrapper::modulate(std::shared_ptr<Chunk> chunk)
 
     int cargo_error = JANUS_ERROR_NONE;
 
-    if (ais) {
+    if (field_list) {
         // The payload is the text "Name=value,Name=value,...",
 		// from which the cargo is built.
         janus_packet_set_version(packet, 4);
@@ -388,16 +392,16 @@ JanusWrapper::modulate(std::shared_ptr<Chunk> chunk)
             cargo_error = janus_packet_set_tx_reservation_cargo(
                 packet, janus_packet_get_desired_cargo_size(packet));
 		if (cargo_error != JANUS_ERROR_NONE)
-            fprintf(stderr, "002-08: message not sent, bad fields (error %d): \"%s\"\n",
-                    cargo_error, text.c_str());
+            fprintf(stderr, "%02u-%02u: message not sent, bad fields (error %d): \"%s\"\n",
+                    class_id, app_type, cargo_error, text.c_str());
     }
 
-    const size_t prefix = (chat || ais) ? 0 : header_size;
-    std::vector<janus_uint8_t> data(ais ? 0 : prefix + payload_size);
+    const size_t prefix = (chat || field_list) ? 0 : header_size;
+    std::vector<janus_uint8_t> data(field_list ? 0 : prefix + payload_size);
 
     if (prefix)
         memcpy(data.data(), chunk->getHeader(), header_size);
-    if (!ais)
+    if (!field_list)
         memcpy(data.data() + prefix, chunk->data(), payload_size);
 
 	// Plugin 11_01 or 11_02
@@ -423,12 +427,12 @@ JanusWrapper::modulate(std::shared_ptr<Chunk> chunk)
     }
 
 	// Copy payload into packet cargo
-    if (!ais)
+    if (!field_list)
         cargo_error = janus_packet_set_cargo(
             packet, data.data(), static_cast<unsigned>(data.size()));
 
 	// Plugin 16_01 or 11_01
-    if (cargo_error == JANUS_ERROR_NONE && (chat || app_type == 1))
+    if (cargo_error == JANUS_ERROR_NONE && (chat || (class_id == 16 && app_type == 1)))
         cargo_error = janus_packet_encode_cargo_byte(packet);
 
 	// Plugin 11_02
@@ -537,7 +541,7 @@ void JanusWrapper::deliverPacket(janus_packet_t packet)
             out->setSize(len);
         }
         janus_app_fields_free(fields);
-    } else if (cls == 2 && app == 8) {
+    } else if ((cls == 2 && app == 8) || (cls == 0 && app >= 1 && app <= 5)) {
         // Hand the decoded fields to the upper layer as "Name=value,..."
         if (mac_mode) return;
 
