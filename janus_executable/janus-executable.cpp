@@ -34,6 +34,9 @@
 #include <gpio.h>
 #include <signal.h>
 
+/** largest cargo of any supported plugin */
+static const unsigned int TX_MAX_CARGO_BYTES = 480;
+
 /** maximum absolute gain for amp output (hw-dependent) */
 const float MAX_ABS_GAIN = 0.38;
 
@@ -67,7 +70,7 @@ MacHdr my_hdr; /**< hdr with source and destination mac */
  */
 void tcpRxLoop() {
   while(!exit_tx_rx.load()) {
-    std::shared_ptr<Chunk> tx_chunk = std::make_shared<Chunk>(Chunk::DEFAULT_SIZE);
+    std::shared_ptr<Chunk> tx_chunk = std::make_shared<Chunk>(TX_MAX_CARGO_BYTES);
     if(server.rx(tx_chunk)) {
             tx_buffer->push(tx_chunk);
     } 
